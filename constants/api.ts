@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 // ─── API Connection ────────────────────────────────────────
 // Cloudflare tunnel URL — update when tunnel restarts
 // Run in backend folder: npm run tunnel
-export const TUNNEL_URL = 'https://parents-reserved-apt-strings.trycloudflare.com';
+export const TUNNEL_URL = 'https://composed-wan-jackson-tattoo.trycloudflare.com';
 
 // Local IP fallback (same WiFi only) — run ipconfig to get IPv4
 export const LOCAL_IP = '192.168.1.11';

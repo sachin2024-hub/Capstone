@@ -38,10 +38,12 @@ api.interceptors.response.use(
       return Promise.reject(
         new Error(
           'Cannot connect to server.\n\n' +
-            '1. Backend running? → node server.js\n' +
-            '2. Phone & PC same WiFi?\n' +
-            '3. Open firewall port 5000 on PC\n' +
-            '4. Or set USE_TUNNEL = true in constants/api.ts'
+            'Backend may be running, but the tunnel URL expired.\n\n' +
+            'Fix (2 terminals):\n' +
+            '1. backend → node server.js\n' +
+            '2. backend → npm run tunnel\n' +
+            '3. Press "r" in Expo to reload\n\n' +
+            'Or same WiFi: set CONNECTION_MODE = "local" in constants/api.ts'
         )
       );
     }

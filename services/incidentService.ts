@@ -6,6 +6,9 @@ export interface SOSData {
   latitude?: number;
   longitude?: number;
   location_address?: string;
+  purok?: string;
+  barangay?: string;
+  city?: string;
 }
 
 export const sendSOS = async (data: SOSData) => {

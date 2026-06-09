@@ -12,6 +12,7 @@ import {
   Image,
   ImageBackground,
   Dimensions,
+  Modal,
 } from 'react-native';
 import { router, Href } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
@@ -19,6 +20,8 @@ import * as Location from 'expo-location';
 import { isWithinCabadbaran, OUTSIDE_CITY_MESSAGE } from '@/constants/cabadbaran';
 import { sendSOS } from '@/services/incidentService';
 import { AppImages } from '@/constants/images';
+import { resolveLocationDetails, formatLocationPayload } from '@/utils/locationDetails';
+import { getAccurateGpsPosition } from '@/utils/gpsLocation';
 
 const { width: SW } = Dimensions.get('window');
 
@@ -29,10 +32,138 @@ const SERVICES = [
   { label: 'Rescue', icon: '🛟', image: AppImages.ambulance3, color: '#B71C1C' },
 ];
 
+type SubOption = { label: string; icon: string; desc: string };
+
+const PRIORITY_OPTIONS = [
+  { value: 'Normal', icon: '🟡', desc: 'Minor or non-life-threatening', color: '#FFC107' },
+  { value: 'High',   icon: '🔴', desc: 'Serious injury or danger',      color: '#E53935' },
+  { value: 'Critical', icon: '🚨', desc: 'Life-threatening emergency',  color: '#B71C1C' },
+];
+
+const ACCIDENT_TYPES = [
+  { type: 'Medical Emergency', icon: '🏥', desc: 'Illness, injury, or health crisis' },
+  { type: 'Fire', icon: '🔥', desc: 'Building fire, wildfire, or smoke' },
+  { type: 'Traffic Accident', icon: '🚗', desc: 'Vehicle collision or road incident' },
+  { type: 'Natural Disaster', icon: '🌊', desc: 'Flood, landslide, or storm damage' },
+  { type: 'Crime / Violence', icon: '🚨', desc: 'Assault, robbery, or threat' },
+  { type: 'Drowning', icon: '💧', desc: 'Water-related emergency' },
+  { type: 'Fall / Injury', icon: '🤕', desc: 'Fall, fracture, or serious wound' },
+  { type: 'Other Emergency', icon: '⚠️', desc: 'Other urgent situation' },
+];
+
+const EMERGENCY_SUB_TYPES: Record<string, { title: string; subtitle: string; options: SubOption[] }> = {
+  'Medical Emergency': {
+    title: '🏥 What medical emergency?',
+    subtitle: 'Select the specific medical situation.',
+    options: [
+      { label: 'Heart Attack / Cardiac', icon: '❤️', desc: 'Chest pain, heart problem' },
+      { label: 'Stroke', icon: '🧠', desc: 'Sudden weakness, speech difficulty' },
+      { label: 'Difficulty Breathing', icon: '😮‍💨', desc: 'Hard to breathe, asthma attack' },
+      { label: 'Unconscious', icon: '😵', desc: 'Person is not responsive' },
+      { label: 'Severe Bleeding', icon: '🩸', desc: 'Heavy blood loss' },
+      { label: 'Allergic Reaction', icon: '🤧', desc: 'Severe allergy or anaphylaxis' },
+      { label: 'Pregnancy Emergency', icon: '🤰', desc: 'Labor, pregnancy complication' },
+      { label: 'Other Medical', icon: '⚠️', desc: 'Other medical emergency' },
+    ],
+  },
+  Fire: {
+    title: '🔥 What type of fire?',
+    subtitle: 'Select the specific fire situation.',
+    options: [
+      { label: 'House / Building Fire', icon: '🏠', desc: 'Fire sa balay o building' },
+      { label: 'Wildfire / Grass Fire', icon: '🌿', desc: 'Sunog sa kakahoyan o sagbot' },
+      { label: 'Electrical Fire', icon: '⚡', desc: 'Sunog gikan sa kuryente' },
+      { label: 'Kitchen Fire', icon: '🍳', desc: 'Sunog sa kusina' },
+      { label: 'Smoke Only', icon: '💨', desc: 'Daghang aso, walay visible flame' },
+      { label: 'Other Fire', icon: '⚠️', desc: 'Laing klase sa sunog' },
+    ],
+  },
+  'Traffic Accident': {
+    title: '🚗 Unsa ang nag-bangga?',
+    subtitle: 'Pili kung unsa ang mga sakyanan nga involved.',
+    options: [
+      { label: 'Motorcycle (Solo)', icon: '🏍️', desc: 'Single motorcycle, walay ka-collide' },
+      { label: 'Motorcycle vs Car', icon: '🏍️🚗', desc: 'Motor ug car ang nag-bangga' },
+      { label: 'Motorcycle vs Tricycle', icon: '🏍️🛺', desc: 'Motor ug tricycle ang nag-bangga' },
+      { label: 'Motorcycle vs Motorcycle', icon: '🏍️🏍️', desc: 'Duha ka motor ang nag-bangga' },
+      { label: 'Car vs Car', icon: '🚗🚗', desc: 'Duha ka car ang nag-bangga' },
+      { label: 'Car vs Tricycle', icon: '🚗🛺', desc: 'Car ug tricycle ang nag-bangga' },
+      { label: 'Tricycle vs Tricycle', icon: '🛺🛺', desc: 'Duha ka tricycle ang nag-bangga' },
+      { label: 'Vehicle vs Pedestrian', icon: '🚶', desc: 'Sakyanan nakabangga ug tawo' },
+      { label: 'Other Traffic Accident', icon: '⚠️', desc: 'Laing klase sa road accident' },
+    ],
+  },
+  'Natural Disaster': {
+    title: '🌊 What natural disaster?',
+    subtitle: 'Select the specific disaster type.',
+    options: [
+      { label: 'Flood', icon: '🌊', desc: 'Baha sa area' },
+      { label: 'Landslide', icon: '⛰️', desc: 'Nahiagom o landslide' },
+      { label: 'Earthquake', icon: '🫨', desc: 'Linog ug damage' },
+      { label: 'Typhoon / Strong Wind', icon: '🌪️', desc: 'Kusog nga hangin o bagyo' },
+      { label: 'Storm Surge', icon: '🌊', desc: 'Taas nga balod gikan sa dagat' },
+      { label: 'Other Natural Disaster', icon: '⚠️', desc: 'Laing natural disaster' },
+    ],
+  },
+  'Crime / Violence': {
+    title: '🚨 What type of crime?',
+    subtitle: 'Select the specific situation.',
+    options: [
+      { label: 'Physical Assault', icon: '👊', desc: 'Gipang-anhi o gipang-bunal' },
+      { label: 'Robbery / Theft', icon: '💰', desc: 'Gikawatan o giholdap' },
+      { label: 'Domestic Violence', icon: '🏠', desc: 'Violence sa sulod sa balay' },
+      { label: 'Stabbing / Weapon', icon: '🔪', desc: 'Gipusil o gisaksak' },
+      { label: 'Shooting', icon: '🔫', desc: 'Pagpusil o baril' },
+      { label: 'Other Crime / Violence', icon: '⚠️', desc: 'Laing crime o violence' },
+    ],
+  },
+  Drowning: {
+    title: '💧 Where did drowning happen?',
+    subtitle: 'Select the water location.',
+    options: [
+      { label: 'Swimming Pool', icon: '🏊', desc: 'Sa swimming pool' },
+      { label: 'River / Creek', icon: '🏞️', desc: 'Sa sapa o river' },
+      { label: 'Flood Water', icon: '🌊', desc: 'Sa baha' },
+      { label: 'Sea / Beach', icon: '🏖️', desc: 'Sa dagat o beach' },
+      { label: 'Other Drowning', icon: '⚠️', desc: 'Laing water emergency' },
+    ],
+  },
+  'Fall / Injury': {
+    title: '🤕 What type of injury?',
+    subtitle: 'Select the specific injury.',
+    options: [
+      { label: 'Fall from Height', icon: '⬇️', desc: 'Nahulog gikan sa taas' },
+      { label: 'Slip and Fall', icon: '🦶', desc: 'Nadulas ug nahulog' },
+      { label: 'Fracture / Broken Bone', icon: '🦴', desc: 'Buak nga bukog' },
+      { label: 'Head Injury', icon: '🤕', desc: 'Injury sa ulo' },
+      { label: 'Cut / Laceration', icon: '🩹', desc: 'Samad o deep cut' },
+      { label: 'Burn Injury', icon: '🔥', desc: 'Naunog' },
+      { label: 'Other Fall / Injury', icon: '⚠️', desc: 'Laing injury' },
+    ],
+  },
+  'Other Emergency': {
+    title: '⚠️ What other emergency?',
+    subtitle: 'Select the closest situation.',
+    options: [
+      { label: 'Power Outage Emergency', icon: '🔌', desc: 'Kuryente emergency' },
+      { label: 'Gas Leak', icon: '⛽', desc: 'Gas leak o baho sa gas' },
+      { label: 'Animal Attack', icon: '🐕', desc: 'Gigukod sa hayop' },
+      { label: 'Missing Person', icon: '🔍', desc: 'Nawala nga tawo' },
+      { label: 'Structural Collapse', icon: '🏚️', desc: 'Naguba ang building o structure' },
+      { label: 'Other Emergency', icon: '⚠️', desc: 'Laing emergency' },
+    ],
+  },
+};
+
 export default function HomeScreen() {
   const { user, signOut } = useAuth();
   const [isSending, setIsSending] = useState(false);
   const [sosSent, setSosSent] = useState(false);
+  const [showTypeModal, setShowTypeModal] = useState(false);
+  const [modalStep, setModalStep] = useState<'main' | 'sub'>('main');
+  const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedType, setSelectedType] = useState('');
+  const [selectedPriority, setSelectedPriority] = useState('High');
 
   const pulseAnim1 = useRef(new Animated.Value(1)).current;
   const pulseAnim2 = useRef(new Animated.Value(1)).current;
@@ -67,72 +198,102 @@ export default function HomeScreen() {
     ]).start();
 
     if (sosSent) return;
-
-    Alert.alert(
-      '🚨 Confirm SOS Alert',
-      'Sending an SOS will immediately notify emergency responders. Only use this in a real emergency.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: '📡 Send Now',
-          style: 'destructive',
-          onPress: doSendSOS,
-        },
-      ]
-    );
+    setSelectedType('');
+    setSelectedCategory('');
+    setModalStep('main');
+    setShowTypeModal(true);
   };
 
-  const doSendSOS = async () => {
+  const handleSelectMainType = (category: string) => {
+    setSelectedCategory(category);
+    setModalStep('sub');
+    setSelectedType('');
+  };
+
+  const handleSelectSubType = (subLabel: string) => {
+    setSelectedType(`${selectedCategory} — ${subLabel}`);
+  };
+
+  const handleConfirmHelp = () => {
+    if (!selectedType) {
+      Alert.alert(
+        'Select Type',
+        modalStep === 'sub'
+          ? 'Please select a specific option before sending help.'
+          : 'Please choose what type of accident or emergency this is.'
+      );
+      return;
+    }
+    setShowTypeModal(false);
+    setModalStep('main');
+    setSelectedCategory('');
+    doSendSOS(selectedType);
+  };
+
+  const handleCloseModal = () => {
+    setShowTypeModal(false);
+    setModalStep('main');
+    setSelectedCategory('');
+    setSelectedType('');
+    setSelectedPriority('High');
+  };
+
+  const subConfig = selectedCategory ? EMERGENCY_SUB_TYPES[selectedCategory] : null;
+
+  const doSendSOS = async (accidentType: string) => {
     setIsSending(true);
     try {
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
-        Alert.alert('Location Required', 'Please allow location access to send SOS with your position.');
+        Alert.alert('Location Required', 'Please allow location access to send your Help request with your position.');
         return;
       }
 
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      const { latitude, longitude } = position.coords;
+      const position = await getAccurateGpsPosition();
+      const { latitude, longitude, accuracy } = position.coords;
 
       if (!isWithinCabadbaran(latitude, longitude)) {
         Alert.alert('Outside Service Area', OUTSIDE_CITY_MESSAGE);
         return;
       }
 
-      let locationAddress: string | undefined;
-      try {
-        const [geo] = await Location.reverseGeocodeAsync({ latitude, longitude });
-        if (geo) {
-          locationAddress = [geo.street, geo.city, geo.region, geo.country].filter(Boolean).join(', ');
-        }
-      } catch { /* address optional */ }
+      const locationDetails = await resolveLocationDetails(latitude, longitude);
 
       await sendSOS({
-        incident_type: 'Emergency',
-        incident_description: 'SOS alert triggered from mobile app.',
+        incident_type: accidentType,
+        incident_description: `Help request — ${accidentType}. Sent from mobile app.`,
         latitude,
         longitude,
-        location_address: locationAddress,
+        location_address: formatLocationPayload(locationDetails),
+        purok: locationDetails.purok,
+        barangay: locationDetails.barangay,
+        city: locationDetails.city,
+        priority_level: selectedPriority,
       });
 
       setSosSent(true);
       Alert.alert(
-        '✅ SOS Sent!',
-        'Your emergency alert has been dispatched. Help is on the way. Stay calm and stay on the line.',
+        '✅ Help Requested!',
+        `Type: ${accidentType}\n` +
+          `Your location has been sent to DRRMO.\n\n` +
+          `📍 ${locationDetails.purok || locationDetails.area || `Near Barangay ${locationDetails.barangay}`}\n` +
+          `🏘️ Barangay ${locationDetails.barangay || 'Unknown'}\n` +
+          `📡 GPS accuracy: ±${Math.round(accuracy ?? 0)}m\n\n` +
+          `Responders are on the way. Stay calm and stay on the line.`,
         [{ text: 'OK', onPress: () => setSosSent(false) }]
       );
     } catch (err: any) {
-      Alert.alert('Failed', err.message || 'Could not send SOS. Please try again.');
+      Alert.alert('Failed', err.message || 'Could not send your help request. Please try again.');
     } finally {
       setIsSending(false);
     }
   };
 
   const handleSignOut = () => {
-    Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
+    Alert.alert('Log Out', 'Are you sure you want to log out?', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Sign Out',
+        text: 'Log Out',
         style: 'destructive',
         onPress: async () => {
           await signOut();
@@ -164,7 +325,7 @@ export default function HomeScreen() {
                   <Text style={styles.statusText}>Emergency Ready</Text>
                 </View>
                 <TouchableOpacity onPress={handleSignOut} style={styles.signOutPill}>
-                  <Text style={styles.signOutText}>Sign Out</Text>
+                  <Text style={styles.signOutText}>Log Out</Text>
                 </TouchableOpacity>
               </View>
 
@@ -186,11 +347,11 @@ export default function HomeScreen() {
         {/* ── SOS CARD ────────────────────────────────────── */}
         <View style={styles.sosCard}>
           <View style={styles.sosCardTop}>
-            <Text style={styles.sosCardLabel}>🚨 Emergency Alert</Text>
+            <Text style={styles.sosCardLabel}>🚨 Request Emergency Help</Text>
             <Text style={styles.sosCardSub}>
               {sosSent
                 ? 'Responders are on the way!'
-                : 'Press the SOS button if you need immediate help'}
+                : 'Press the Help button if you need immediate assistance'}
             </Text>
           </View>
 
@@ -220,7 +381,7 @@ export default function HomeScreen() {
                   <ActivityIndicator color="#fff" size="large" />
                 ) : (
                   <>
-                    <Text style={styles.sosBtnText}>{sosSent ? '✓' : 'SOS'}</Text>
+                    <Text style={styles.sosBtnText}>{sosSent ? '✓' : 'HELP'}</Text>
                     <Text style={styles.sosBtnSub}>
                       {sosSent ? 'Sent!' : 'PRESS'}
                     </Text>
@@ -231,7 +392,7 @@ export default function HomeScreen() {
           </View>
 
           <Text style={styles.sosHint}>
-            {isSending ? 'Getting your location...' : 'Hold to send · Location auto-detected'}
+            {isSending ? 'Getting your location...' : 'Tap to request help · Location auto-detected'}
           </Text>
         </View>
 
@@ -277,7 +438,7 @@ export default function HomeScreen() {
           <View style={styles.tipsOverlay} />
           <View style={styles.tipsContent}>
             <Text style={styles.tipsTitle}>Stay Calm. Stay Safe.</Text>
-            <Text style={styles.tipsList}>{'➤ Press SOS to alert responders\n➤ Stay on the line after sending\n➤ Move to a safe location if possible\n➤ Follow responder instructions'}</Text>
+            <Text style={styles.tipsList}>{'➤ Press Help to alert responders\n➤ Stay on the line after sending\n➤ Move to a safe location if possible\n➤ Follow responder instructions'}</Text>
           </View>
         </View>
 
@@ -286,11 +447,126 @@ export default function HomeScreen() {
           <Text style={styles.warningIcon}>⚠️</Text>
           <View style={styles.warningText}>
             <Text style={styles.warningTitle}>Important Reminder</Text>
-            <Text style={styles.warningBody}>Only use SOS in a real emergency. Misuse may delay help for others who need it.</Text>
+            <Text style={styles.warningBody}>Only press Help in a real emergency. Misuse may delay assistance for others who genuinely need it.</Text>
           </View>
         </View>
 
       </ScrollView>
+
+      {/* Accident type picker */}
+      <Modal
+        visible={showTypeModal}
+        animationType="slide"
+        transparent
+        onRequestClose={handleCloseModal}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              {modalStep === 'sub' && (
+                <TouchableOpacity
+                  style={styles.modalBackBtn}
+                  onPress={() => { setModalStep('main'); setSelectedCategory(''); setSelectedType(''); }}
+                >
+                  <Text style={styles.modalBackText}>← Back</Text>
+                </TouchableOpacity>
+              )}
+              <Text style={styles.modalTitle}>
+                {modalStep === 'sub' && subConfig ? subConfig.title : '🚨 What type of emergency?'}
+              </Text>
+              <Text style={styles.modalSub}>
+                {modalStep === 'sub' && subConfig
+                  ? subConfig.subtitle
+                  : 'Select the accident type so responders know what to prepare.'}
+              </Text>
+            </View>
+
+            <ScrollView style={styles.typeList} showsVerticalScrollIndicator={false}>
+              {modalStep === 'main' ? (
+                ACCIDENT_TYPES.map((item) => (
+                  <TouchableOpacity
+                    key={item.type}
+                    style={styles.typeOption}
+                    onPress={() => handleSelectMainType(item.type)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.typeIcon}>{item.icon}</Text>
+                    <View style={styles.typeInfo}>
+                      <Text style={styles.typeLabel}>{item.type}</Text>
+                      <Text style={styles.typeDesc}>{item.desc}</Text>
+                    </View>
+                    <Text style={styles.typeArrow}>›</Text>
+                  </TouchableOpacity>
+                ))
+              ) : (
+                subConfig?.options.map((item) => {
+                  const fullType = `${selectedCategory} — ${item.label}`;
+                  const active = selectedType === fullType;
+                  return (
+                    <TouchableOpacity
+                      key={item.label}
+                      style={[styles.typeOption, active && styles.typeOptionActive]}
+                      onPress={() => handleSelectSubType(item.label)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={styles.typeIcon}>{item.icon}</Text>
+                      <View style={styles.typeInfo}>
+                        <Text style={[styles.typeLabel, active && styles.typeLabelActive]}>{item.label}</Text>
+                        <Text style={styles.typeDesc}>{item.desc}</Text>
+                      </View>
+                      {active && <Text style={styles.typeCheck}>✓</Text>}
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </ScrollView>
+
+            {/* Priority selector — shown once a specific type is selected */}
+            {selectedType ? (
+              <View style={styles.prioritySection}>
+                <Text style={styles.priorityLabel}>⚡ Priority Level</Text>
+                <View style={styles.priorityRow}>
+                  {PRIORITY_OPTIONS.map((p) => {
+                    const active = selectedPriority === p.value;
+                    return (
+                      <TouchableOpacity
+                        key={p.value}
+                        style={[
+                          styles.priorityBtn,
+                          active && { backgroundColor: p.color, borderColor: p.color },
+                        ]}
+                        onPress={() => setSelectedPriority(p.value)}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.priorityBtnIcon}>{p.icon}</Text>
+                        <Text style={[styles.priorityBtnText, active && styles.priorityBtnTextActive]}>
+                          {p.value}
+                        </Text>
+                        <Text style={[styles.priorityBtnDesc, active && styles.priorityBtnDescActive]}>
+                          {p.desc}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.modalCancelBtn} onPress={handleCloseModal}>
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalSendBtn, !selectedType && styles.modalSendBtnDisabled]}
+                onPress={handleConfirmHelp}
+                disabled={!selectedType}
+              >
+                <Text style={styles.modalSendText}>📡 Send Help</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -518,4 +794,116 @@ const styles = StyleSheet.create({
   warningText: { flex: 1 },
   warningTitle: { fontSize: 13, fontWeight: '800', color: '#795548', marginBottom: 4 },
   warningBody: { fontSize: 12, color: '#795548', lineHeight: 18 },
+
+  /* Accident type modal */
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: '85%',
+    paddingBottom: 24,
+  },
+  modalHeader: {
+    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  modalBackBtn: { marginBottom: 10 },
+  modalBackText: { fontSize: 14, fontWeight: '700', color: '#E53935' },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: '#1a1a1a', marginBottom: 6 },
+  modalSub: { fontSize: 13, color: '#888', lineHeight: 18 },
+  typeArrow: { fontSize: 22, color: '#bbb', fontWeight: '300' },
+  typeList: { paddingHorizontal: 16, paddingTop: 12, maxHeight: 380 },
+  typeOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#eee',
+    backgroundColor: '#fafafa',
+    marginBottom: 10,
+    gap: 12,
+  },
+  typeOptionActive: {
+    borderColor: '#E53935',
+    backgroundColor: '#fff5f5',
+  },
+  typeIcon: { fontSize: 26 },
+  typeInfo: { flex: 1 },
+  typeLabel: { fontSize: 14, fontWeight: '700', color: '#333' },
+  typeLabelActive: { color: '#E53935' },
+  typeDesc: { fontSize: 11, color: '#999', marginTop: 2 },
+  typeCheck: { fontSize: 18, color: '#E53935', fontWeight: '800' },
+  modalActions: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    gap: 10,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#ddd',
+    alignItems: 'center',
+  },
+  modalCancelText: { fontSize: 14, fontWeight: '700', color: '#666' },
+  modalSendBtn: {
+    flex: 2,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: '#E53935',
+    alignItems: 'center',
+    shadowColor: '#E53935',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 4,
+  },
+  modalSendBtnDisabled: { backgroundColor: '#ccc', shadowColor: '#ccc' },
+  modalSendText: { fontSize: 14, fontWeight: '800', color: '#fff' },
+
+  /* Priority picker */
+  prioritySection: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 4,
+    borderTopWidth: 1,
+    borderTopColor: '#f0f0f0',
+  },
+  priorityLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#555',
+    marginBottom: 10,
+  },
+  priorityRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  priorityBtn: {
+    flex: 1,
+    borderWidth: 2,
+    borderColor: '#e0e0e0',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    backgroundColor: '#fafafa',
+    gap: 3,
+  },
+  priorityBtnIcon: { fontSize: 18 },
+  priorityBtnText: { fontSize: 12, fontWeight: '800', color: '#333' },
+  priorityBtnTextActive: { color: '#fff' },
+  priorityBtnDesc: { fontSize: 9, color: '#999', textAlign: 'center', lineHeight: 12 },
+  priorityBtnDescActive: { color: 'rgba(255,255,255,0.8)' },
 });

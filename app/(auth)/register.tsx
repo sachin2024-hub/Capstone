@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback, memo } from 'react';
 import {
   View,
   Text,
@@ -13,6 +13,8 @@ import {
   Image,
   Animated,
   Dimensions,
+  NativeSyntheticEvent,
+  TextInputFocusEventData,
 } from 'react-native';
 import { router, Href } from 'expo-router';
 import { register } from '@/services/authService';
@@ -22,6 +24,76 @@ import { AppImages } from '@/constants/images';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type FieldRowProps = {
+  icon: string;
+  fieldKey: string;
+  placeholder: string;
+  keyboardType?: 'default' | 'email-address' | 'phone-pad';
+  secureEntry?: boolean;
+  multiline?: boolean;
+  maxLength?: number;
+  value: string;
+  isFocused: boolean;
+  isLoading: boolean;
+  error?: string;
+  scrollRef?: React.RefObject<ScrollView | null>;
+  scrollY?: number;
+  onChange: (key: string, value: string) => void;
+  onFocus: (key: string) => void;
+  onBlur: () => void;
+};
+
+const FieldRow = memo(function FieldRow({
+  icon, fieldKey, placeholder, keyboardType, secureEntry, multiline, maxLength,
+  value, isFocused, isLoading, error, scrollRef, scrollY, onChange, onFocus, onBlur,
+}: FieldRowProps) {
+  const hasError = !!error;
+
+  const handleFocusScroll = useCallback((_e: NativeSyntheticEvent<TextInputFocusEventData>) => {
+    onFocus(fieldKey);
+    if (scrollRef?.current && scrollY !== undefined) {
+      setTimeout(() => {
+        scrollRef.current?.scrollTo({ y: scrollY, animated: true });
+      }, 150);
+    }
+  }, [fieldKey, onFocus, scrollRef, scrollY]);
+
+  return (
+    <View>
+      <View style={[
+        styles.fieldWrap,
+        multiline && styles.fieldWrapMulti,
+        hasError && styles.fieldWrapError,
+        isFocused && !hasError && styles.fieldWrapFocused,
+      ]}>
+        <View style={[styles.iconBox, isFocused && styles.iconBoxActive, hasError && styles.iconBoxError]}>
+          <Text style={styles.fieldIcon}>{icon}</Text>
+        </View>
+        <TextInput
+          style={[styles.input, isFocused && styles.inputFocused, multiline && styles.multilineInput]}
+          placeholder={placeholder}
+          placeholderTextColor="#bbb"
+          keyboardType={keyboardType}
+          secureTextEntry={secureEntry}
+          autoCapitalize={fieldKey === 'email' ? 'none' : 'words'}
+          autoCorrect={false}
+          multiline={multiline}
+          numberOfLines={multiline ? 2 : 1}
+          textAlignVertical={multiline ? 'top' : 'center'}
+          value={value}
+          maxLength={maxLength}
+          onChangeText={(v) => onChange(fieldKey, v)}
+          onFocus={handleFocusScroll}
+          onBlur={onBlur}
+          editable={!isLoading}
+          blurOnSubmit={!multiline}
+        />
+      </View>
+      {hasError && <Text style={styles.fieldError}>⚠ {error}</Text>}
+    </View>
+  );
+});
 
 export default function RegisterScreen() {
   const { setUser } = useAuth();
@@ -41,9 +113,12 @@ export default function RegisterScreen() {
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState('');
   const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [globalError, setGlobalError] = useState('');
 
   const slideAnim = useRef(new Animated.Value(80)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const scrollRef = useRef<ScrollView>(null);
 
   useEffect(() => {
     Animated.parallel([
@@ -52,23 +127,50 @@ export default function RegisterScreen() {
     ]).start();
   }, []);
 
-  const updateField = (key: string, value: string) => {
+  const updateField = useCallback((key: string, value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }));
-  };
+    setErrors((prev) => ({ ...prev, [key]: '' }));
+    setGlobalError('');
+  }, []);
+
+  const handleFocus = useCallback((key: string) => setFocusedField(key), []);
+  const handleBlur = useCallback(() => setFocusedField(null), []);
 
   const handleRegister = async () => {
-    if (!form.first_name.trim() || !form.last_name.trim() || !form.email.trim() || !form.password.trim()) {
-      Alert.alert('Missing Fields', 'Please fill in all required fields (*).');
-      return;
+    const newErrors: Record<string, string> = {};
+
+    if (!form.first_name.trim()) newErrors.first_name = 'First name is required.';
+    if (!form.last_name.trim()) newErrors.last_name = 'Last name is required.';
+    if (!form.email.trim()) {
+      newErrors.email = 'Email is required.';
+    } else if (!/\S+@\S+\.\S+/.test(form.email.trim())) {
+      newErrors.email = 'Enter a valid email address.';
     }
-    if (form.password.length < 6) {
-      Alert.alert('Weak Password', 'Password must be at least 6 characters.');
-      return;
+    const phone = form.phone_number.trim();
+    if (!phone) {
+      newErrors.phone_number = 'Phone number is required.';
+    } else if (!/^\d{11}$/.test(phone)) {
+      newErrors.phone_number = 'Phone number must be exactly 11 digits.';
     }
-    if (form.password !== form.confirm_password) {
-      Alert.alert('Password Mismatch', 'Passwords do not match. Please check again.');
-      return;
+    if (!form.address.trim()) {
+      newErrors.address = 'Address is required.';
+    } else if (form.address.trim().length < 5) {
+      newErrors.address = 'Please enter your complete address.';
     }
+    if (!form.password.trim()) {
+      newErrors.password = 'Password is required.';
+    } else if (form.password.length < 6) {
+      newErrors.password = 'Password must be at least 6 characters.';
+    }
+    if (!form.confirm_password.trim()) {
+      newErrors.confirm = 'Please confirm your password.';
+    } else if (form.password !== form.confirm_password) {
+      newErrors.confirm = 'Passwords do not match.';
+    }
+
+    setErrors(newErrors);
+    setGlobalError('');
+    if (Object.keys(newErrors).length > 0) return;
 
     setIsLoading(true);
     try {
@@ -82,10 +184,10 @@ export default function RegisterScreen() {
         first_name: form.first_name.trim(),
         middle_name: form.middle_name.trim() || undefined,
         last_name: form.last_name.trim(),
-        phone_number: form.phone_number.trim() || undefined,
+        phone_number: form.phone_number.trim(),
         email: form.email.trim(),
         password: form.password,
-        address: form.address.trim() || undefined,
+        address: form.address.trim(),
       });
 
       setProgress(3);
@@ -101,52 +203,11 @@ export default function RegisterScreen() {
     } catch (err: any) {
       setProgress(0);
       setProgressLabel('');
-      Alert.alert('Registration Failed', err.message || 'Could not create account. Try again.');
+      setGlobalError(err.message || 'Could not create account. Please try again.');
     } finally {
       setIsLoading(false);
     }
   };
-
-  const fieldStyle = (key: string) => [
-    styles.input,
-    focusedField === key && styles.inputFocused,
-  ];
-
-  const iconBoxStyle = (key: string) => [
-    styles.iconBox,
-    focusedField === key && styles.iconBoxActive,
-  ];
-
-  const FieldRow = ({
-    icon, fieldKey, placeholder, keyboardType, secureEntry, multiline, value, onChangeEnd,
-  }: {
-    icon: string; fieldKey: string; placeholder: string;
-    keyboardType?: any; secureEntry?: boolean; multiline?: boolean;
-    value: string; onChangeEnd?: () => void;
-  }) => (
-    <View style={[styles.fieldWrap, multiline && styles.fieldWrapMulti]}>
-      <View style={iconBoxStyle(fieldKey)}>
-        <Text style={styles.fieldIcon}>{icon}</Text>
-      </View>
-      <TextInput
-        style={[fieldStyle(fieldKey), multiline && styles.multilineInput]}
-        placeholder={placeholder}
-        placeholderTextColor="#bbb"
-        keyboardType={keyboardType}
-        secureTextEntry={secureEntry}
-        autoCapitalize={fieldKey === 'email' ? 'none' : 'words'}
-        autoCorrect={false}
-        multiline={multiline}
-        numberOfLines={multiline ? 2 : 1}
-        textAlignVertical={multiline ? 'top' : 'center'}
-        value={value}
-        onChangeText={(v) => updateField(fieldKey, v)}
-        onFocus={() => setFocusedField(fieldKey)}
-        onBlur={() => { setFocusedField(null); onChangeEnd?.(); }}
-        editable={!isLoading}
-      />
-    </View>
-  );
 
   return (
     <SafeAreaView style={styles.container}>
@@ -166,112 +227,137 @@ export default function RegisterScreen() {
       {/* Bottom sheet */}
       <KeyboardAvoidingView
         style={styles.sheetWrapper}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'padding'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 30}
       >
         <Animated.View
           style={[styles.sheet, { transform: [{ translateY: slideAnim }], opacity: fadeAnim }]}
         >
           <ScrollView
+            ref={scrollRef}
             contentContainerStyle={styles.sheetContent}
             showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
+            keyboardShouldPersistTaps="always"
+            keyboardDismissMode="none"
+            nestedScrollEnabled
           >
             <View style={styles.sheetHandle} />
             <Text style={styles.sheetTitle}>Register</Text>
             <Text style={styles.sheetSub}>Fill in your details to get started</Text>
+
+            {/* Global error */}
+            {globalError !== '' && (
+              <View style={styles.globalError}>
+                <Text style={styles.globalErrorText}>❌ {globalError}</Text>
+              </View>
+            )}
 
             {/* Progress bar */}
             <LoginProgressBar progress={progress} label={progressLabel} visible={isLoading} />
 
             {/* Name row */}
             <View style={styles.nameRow}>
-              <View style={[styles.fieldWrap, styles.halfField]}>
-                <View style={iconBoxStyle('first_name')}>
-                  <Text style={styles.fieldIcon}>👤</Text>
+              <View style={{ flex: 1 }}>
+                <View style={[styles.fieldWrap, errors.first_name ? styles.fieldWrapError : null]}>
+                  <View style={[styles.iconBox, focusedField === 'first_name' && styles.iconBoxActive]}>
+                    <Text style={styles.fieldIcon}>👤</Text>
+                  </View>
+                  <TextInput
+                    style={[styles.input, focusedField === 'first_name' && styles.inputFocused]}
+                    placeholder="First name *"
+                    placeholderTextColor="#bbb"
+                    autoCapitalize="words"
+                    value={form.first_name}
+                    onChangeText={(v) => updateField('first_name', v)}
+                    onFocus={() => { handleFocus('first_name'); setTimeout(() => scrollRef.current?.scrollTo({ y: 0, animated: true }), 150); }}
+                    onBlur={handleBlur}
+                    editable={!isLoading}
+                    blurOnSubmit={false}
+                  />
                 </View>
-                <TextInput
-                  style={fieldStyle('first_name')}
-                  placeholder="First name *"
-                  placeholderTextColor="#bbb"
-                  autoCapitalize="words"
-                  value={form.first_name}
-                  onChangeText={(v) => updateField('first_name', v)}
-                  onFocus={() => setFocusedField('first_name')}
-                  onBlur={() => setFocusedField(null)}
-                  editable={!isLoading}
-                />
+                {errors.first_name ? <Text style={styles.fieldError}>⚠ {errors.first_name}</Text> : null}
               </View>
-              <View style={[styles.fieldWrap, styles.halfField]}>
-                <View style={iconBoxStyle('last_name')}>
-                  <Text style={styles.fieldIcon}>👤</Text>
+              <View style={{ flex: 1 }}>
+                <View style={[styles.fieldWrap, errors.last_name ? styles.fieldWrapError : null]}>
+                  <View style={[styles.iconBox, focusedField === 'last_name' && styles.iconBoxActive]}>
+                    <Text style={styles.fieldIcon}>👤</Text>
+                  </View>
+                  <TextInput
+                    style={[styles.input, focusedField === 'last_name' && styles.inputFocused]}
+                    placeholder="Last name *"
+                    placeholderTextColor="#bbb"
+                    autoCapitalize="words"
+                    value={form.last_name}
+                    onChangeText={(v) => updateField('last_name', v)}
+                    onFocus={() => { handleFocus('last_name'); setTimeout(() => scrollRef.current?.scrollTo({ y: 0, animated: true }), 150); }}
+                    onBlur={handleBlur}
+                    editable={!isLoading}
+                    blurOnSubmit={false}
+                  />
                 </View>
-                <TextInput
-                  style={fieldStyle('last_name')}
-                  placeholder="Last name *"
-                  placeholderTextColor="#bbb"
-                  autoCapitalize="words"
-                  value={form.last_name}
-                  onChangeText={(v) => updateField('last_name', v)}
-                  onFocus={() => setFocusedField('last_name')}
-                  onBlur={() => setFocusedField(null)}
-                  editable={!isLoading}
-                />
+                {errors.last_name ? <Text style={styles.fieldError}>⚠ {errors.last_name}</Text> : null}
               </View>
             </View>
 
-            <FieldRow icon="✍️" fieldKey="middle_name" placeholder="Middle name (optional)" value={form.middle_name} />
-            <FieldRow icon="✉" fieldKey="email" placeholder="Email address *" keyboardType="email-address" value={form.email} />
-            <FieldRow icon="📱" fieldKey="phone_number" placeholder="Phone number (optional)" keyboardType="phone-pad" value={form.phone_number} />
-            <FieldRow icon="📍" fieldKey="address" placeholder="Your address (optional)" multiline value={form.address} />
+            <FieldRow icon="✍️" fieldKey="middle_name" placeholder="Middle name (optional)" value={form.middle_name} isFocused={focusedField === 'middle_name'} isLoading={isLoading} scrollRef={scrollRef} scrollY={80} onChange={updateField} onFocus={handleFocus} onBlur={handleBlur} />
+            <FieldRow icon="✉" fieldKey="email" placeholder="Email address *" keyboardType="email-address" value={form.email} isFocused={focusedField === 'email'} isLoading={isLoading} error={errors.email} scrollRef={scrollRef} scrollY={140} onChange={updateField} onFocus={handleFocus} onBlur={handleBlur} />
+            <FieldRow icon="📱" fieldKey="phone_number" placeholder="Phone number * (11 digits)" keyboardType="phone-pad" maxLength={11} value={form.phone_number} isFocused={focusedField === 'phone_number'} isLoading={isLoading} error={errors.phone_number} scrollRef={scrollRef} scrollY={200} onChange={updateField} onFocus={handleFocus} onBlur={handleBlur} />
+            <FieldRow icon="📍" fieldKey="address" placeholder="Your address *" multiline value={form.address} isFocused={focusedField === 'address'} isLoading={isLoading} error={errors.address} scrollRef={scrollRef} scrollY={260} onChange={updateField} onFocus={handleFocus} onBlur={handleBlur} />
 
             {/* Password */}
-            <View style={styles.fieldWrap}>
-              <View style={iconBoxStyle('password')}>
-                <Text style={styles.fieldIcon}>🔒</Text>
+            <View>
+              <View style={[styles.fieldWrap, errors.password ? styles.fieldWrapError : null]}>
+                <View style={[styles.iconBox, focusedField === 'password' && styles.iconBoxActive]}>
+                  <Text style={styles.fieldIcon}>🔒</Text>
+                </View>
+                <TextInput
+                  style={[styles.input, focusedField === 'password' && styles.inputFocused]}
+                  placeholder="Password * (min 6 chars)"
+                  placeholderTextColor="#bbb"
+                  secureTextEntry={!showPassword}
+                  value={form.password}
+                  onChangeText={(v) => updateField('password', v)}
+                  onFocus={() => {
+                    handleFocus('password');
+                    setTimeout(() => scrollRef.current?.scrollTo({ y: 340, animated: true }), 150);
+                  }}
+                  onBlur={handleBlur}
+                  editable={!isLoading}
+                  blurOnSubmit={false}
+                />
+                <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn} disabled={isLoading}>
+                  <Text style={styles.eyeIcon}>{showPassword ? '🙈' : '👁️'}</Text>
+                </TouchableOpacity>
               </View>
-              <TextInput
-                style={fieldStyle('password')}
-                placeholder="Password * (min 6 chars)"
-                placeholderTextColor="#bbb"
-                secureTextEntry={!showPassword}
-                value={form.password}
-                onChangeText={(v) => updateField('password', v)}
-                onFocus={() => setFocusedField('password')}
-                onBlur={() => setFocusedField(null)}
-                editable={!isLoading}
-              />
-              <TouchableOpacity
-                onPress={() => setShowPassword(!showPassword)}
-                style={styles.eyeBtn}
-                disabled={isLoading}
-              >
-                <Text style={styles.eyeIcon}>{showPassword ? '🙈' : '👁️'}</Text>
-              </TouchableOpacity>
+              {errors.password ? <Text style={styles.fieldError}>⚠ {errors.password}</Text> : null}
             </View>
 
             {/* Confirm password */}
-            <View style={styles.fieldWrap}>
-              <View style={iconBoxStyle('confirm')}>
-                <Text style={styles.fieldIcon}>🔐</Text>
+            <View>
+              <View style={[styles.fieldWrap, errors.confirm ? styles.fieldWrapError : null]}>
+                <View style={[styles.iconBox, focusedField === 'confirm' && styles.iconBoxActive]}>
+                  <Text style={styles.fieldIcon}>🔐</Text>
+                </View>
+                <TextInput
+                  style={[styles.input, focusedField === 'confirm' && styles.inputFocused]}
+                  placeholder="Confirm password *"
+                  placeholderTextColor="#bbb"
+                  secureTextEntry={!showConfirm}
+                  value={form.confirm_password}
+                  onChangeText={(v) => { updateField('confirm_password', v); setErrors((p) => ({ ...p, confirm: '' })); }}
+                  onFocus={() => {
+                    handleFocus('confirm');
+                    setTimeout(() => scrollRef.current?.scrollTo({ y: 420, animated: true }), 150);
+                  }}
+                  onBlur={handleBlur}
+                  editable={!isLoading}
+                  blurOnSubmit={false}
+                />
+                <TouchableOpacity onPress={() => setShowConfirm(!showConfirm)} style={styles.eyeBtn} disabled={isLoading}>
+                  <Text style={styles.eyeIcon}>{showConfirm ? '🙈' : '👁️'}</Text>
+                </TouchableOpacity>
               </View>
-              <TextInput
-                style={fieldStyle('confirm')}
-                placeholder="Confirm password *"
-                placeholderTextColor="#bbb"
-                secureTextEntry={!showConfirm}
-                value={form.confirm_password}
-                onChangeText={(v) => updateField('confirm_password', v)}
-                onFocus={() => setFocusedField('confirm')}
-                onBlur={() => setFocusedField(null)}
-                editable={!isLoading}
-              />
-              <TouchableOpacity
-                onPress={() => setShowConfirm(!showConfirm)}
-                style={styles.eyeBtn}
-                disabled={isLoading}
-              >
-                <Text style={styles.eyeIcon}>{showConfirm ? '🙈' : '👁️'}</Text>
-              </TouchableOpacity>
+              {errors.confirm ? <Text style={styles.fieldError}>⚠ {errors.confirm}</Text> : null}
             </View>
 
             {/* Create account button */}
@@ -300,7 +386,7 @@ export default function RegisterScreen() {
             <View style={styles.signinRow}>
               <Text style={styles.signinText}>Already have an account? </Text>
               <TouchableOpacity onPress={() => router.push('/(auth)/login' as Href)} disabled={isLoading}>
-                <Text style={styles.signinLink}>Sign In</Text>
+                <Text style={styles.signinLink}>Log In</Text>
               </TouchableOpacity>
             </View>
 
@@ -344,7 +430,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     borderTopLeftRadius: 30,
     borderTopRightRadius: 30,
-    maxHeight: SCREEN_HEIGHT * 0.78,
+    maxHeight: SCREEN_HEIGHT * 0.82,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.12,
@@ -409,6 +495,41 @@ const styles = StyleSheet.create({
   },
   eyeBtn: { paddingHorizontal: 12 },
   eyeIcon: { fontSize: 17 },
+
+  fieldWrapError: {
+    borderColor: '#e53935',
+    backgroundColor: '#fff5f5',
+  },
+  fieldWrapFocused: {
+    borderColor: '#1565c0',
+  },
+  iconBoxError: {
+    backgroundColor: '#ffebee',
+    borderRightColor: '#ffcdd2',
+  },
+  fieldError: {
+    fontSize: 11.5,
+    color: '#e53935',
+    fontWeight: '600',
+    marginTop: -8,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  globalError: {
+    backgroundColor: '#fff5f5',
+    borderWidth: 1.5,
+    borderColor: '#ffd6d6',
+    borderLeftWidth: 4,
+    borderLeftColor: '#e53935',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+  globalErrorText: {
+    fontSize: 13,
+    color: '#c62828',
+    fontWeight: '600',
+  },
 
   /* Create button */
   createBtn: {

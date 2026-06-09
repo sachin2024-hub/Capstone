@@ -10,6 +10,7 @@ import {
   RefreshControl,
 } from 'react-native';
 import { getMyIncidents } from '@/services/incidentService';
+import { useLang } from '@/context/LanguageContext';
 
 interface DispatchInfo {
   dispatch_id: number;
@@ -41,14 +42,6 @@ const STATUS_COLORS: Record<string, string> = {
   Cancelled: '#9E9E9E',
 };
 
-const STATUS_MESSAGES: Record<string, string> = {
-  Pending: '⏳ Naghulat sa dispatch gikan sa DRRMO...',
-  'In Progress': '📡 Na-dispatch na — gi-prepare ang responders',
-  'En Route': '🚑 Padulong na ang ambulance/responders!',
-  Arrived: '✅ Naa na ang responders sa imong location!',
-  Resolved: '🏁 Na-resolve na ang emergency',
-  Cancelled: '❌ Gi-cancel ang incident',
-};
 
 function getDispatch(inc: Incident): DispatchInfo | null {
   if (!inc.dispatch) return null;
@@ -56,6 +49,17 @@ function getDispatch(inc: Incident): DispatchInfo | null {
 }
 
 export default function MyAlertsScreen() {
+  const { t } = useLang();
+
+  const STATUS_MESSAGES: Record<string, string> = {
+    Pending: t.status_Pending,
+    'In Progress': t.status_InProgress,
+    'En Route': t.status_EnRoute,
+    Arrived: t.status_Arrived,
+    Resolved: t.status_Resolved,
+    Cancelled: t.status_Cancelled,
+  };
+
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -98,7 +102,7 @@ export default function MyAlertsScreen() {
   };
 
   const activeCount = incidents.filter(
-    (i) => !['Resolved', 'Cancelled'].includes(i.incident_status)
+    (i) => !['Resolved', 'Cancelled', 'Archived'].includes(i.incident_status)
   ).length;
 
   if (isLoading) {
@@ -113,11 +117,11 @@ export default function MyAlertsScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>My Alerts</Text>
+        <Text style={styles.headerTitle}>{t.myAlerts}</Text>
         <Text style={styles.headerSubtitle}>
           {activeCount > 0
-            ? `${activeCount} active alert${activeCount !== 1 ? 's' : ''} — auto-updates every 10s`
-            : `${incidents.length} total incident${incidents.length !== 1 ? 's' : ''}`}
+            ? `${activeCount} ${t.activeAlerts}${activeCount !== 1 ? 's' : ''} — ${t.autoUpdates}`
+            : `${incidents.length} ${t.totalIncidents}${incidents.length !== 1 ? 's' : ''}`}
         </Text>
       </View>
 
@@ -125,29 +129,27 @@ export default function MyAlertsScreen() {
         <View style={styles.errorBox}>
           <Text style={styles.errorText}>{error}</Text>
           <TouchableOpacity onPress={() => fetchIncidents()} style={styles.retryBtn}>
-            <Text style={styles.retryText}>Retry</Text>
+            <Text style={styles.retryText}>{t.retry}</Text>
           </TouchableOpacity>
         </View>
       ) : (
         <FlatList
-          data={incidents}
+          data={incidents.filter((i) => !['Resolved', 'Cancelled', 'Archived'].includes(i.incident_status))}
           keyExtractor={(item) => String(item.incident_id)}
-          contentContainerStyle={incidents.length === 0 ? styles.emptyContainer : styles.listContent}
+          contentContainerStyle={incidents.filter(i => !['Resolved', 'Cancelled', 'Archived'].includes(i.incident_status)).length === 0 ? styles.emptyContainer : styles.listContent}
           refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={onRefresh} colors={['#E53935']} />}
           ListEmptyComponent={
             <View style={styles.emptyBox}>
               <Text style={styles.emptyIcon}>🔔</Text>
-              <Text style={styles.emptyTitle}>No alerts yet</Text>
-              <Text style={styles.emptyText}>
-                When you send an SOS, your incidents will appear here.
-              </Text>
+              <Text style={styles.emptyTitle}>{t.noAlertsTitle}</Text>
+              <Text style={styles.emptyText}>{t.noAlertsText}</Text>
             </View>
           }
           renderItem={({ item }) => {
             const dispatch = getDispatch(item);
             const responder = dispatch?.responders;
             const statusMsg = STATUS_MESSAGES[item.incident_status] || item.incident_status;
-            const isActive = !['Resolved', 'Cancelled'].includes(item.incident_status);
+            const isActive = !['Resolved', 'Cancelled', 'Archived'].includes(item.incident_status);
 
             return (
               <View style={[styles.incidentCard, isActive && styles.incidentCardActive]}>
@@ -172,7 +174,7 @@ export default function MyAlertsScreen() {
 
                 {dispatch?.dispatch_status && (
                   <Text style={styles.dispatchText}>
-                    📡 Dispatch: {dispatch.dispatch_status}
+                    📡 {t.dispatch}: {dispatch.dispatch_status}
                   </Text>
                 )}
 
@@ -181,7 +183,7 @@ export default function MyAlertsScreen() {
                 ) : null}
 
                 <View style={styles.cardFooter}>
-                  <Text style={styles.priorityText}>Priority: {item.priority_level || 'N/A'}</Text>
+                  <Text style={styles.priorityText}>{t.priority}: {item.priority_level || 'N/A'}</Text>
                   <Text style={styles.dateText}>{formatDate(item.date_reported)}</Text>
                 </View>
               </View>

@@ -19,6 +19,13 @@ import { login } from '@/services/authService';
 import { useAuth } from '@/context/AuthContext';
 import LoginProgressBar from '@/components/ui/LoginProgressBar';
 import { AppImages } from '@/constants/images';
+import {
+  getLoginSecurityState,
+  getLockoutSeconds,
+  getRemainingLockoutSeconds,
+  recordFailedLogin,
+  resetLoginSecurity,
+} from '@/utils/loginSecurity';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -32,9 +39,15 @@ export default function LoginScreen() {
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState('');
   const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [emailError, setEmailError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  const [loginError, setLoginError] = useState('');
 
   const slideAnim = useRef(new Animated.Value(60)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const lockoutUntilRef = useRef(0);
 
   useEffect(() => {
     Animated.parallel([
@@ -51,11 +64,47 @@ export default function LoginScreen() {
     ]).start();
   }, []);
 
+  useEffect(() => {
+    (async () => {
+      const { failureCount, lockoutUntil } = await getLoginSecurityState();
+      setFailedAttempts(failureCount);
+      lockoutUntilRef.current = lockoutUntil;
+      setLockoutSeconds(getRemainingLockoutSeconds(lockoutUntil));
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return;
+    const timer = setInterval(() => {
+      const remaining = getRemainingLockoutSeconds(lockoutUntilRef.current);
+      setLockoutSeconds(remaining);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
+
+  const isLockedOut = lockoutSeconds > 0;
+
   const handleLogin = async () => {
-    if (!email.trim() || !password.trim()) {
-      Alert.alert('Missing Info', 'Please enter your email and password.');
+    let hasError = false;
+    setEmailError('');
+    setPasswordError('');
+    setLoginError('');
+
+    if (!email.trim()) {
+      setEmailError('Email address is required.');
+      hasError = true;
+    }
+    if (!password.trim()) {
+      setPasswordError('Password is required.');
+      hasError = true;
+    }
+    if (hasError) return;
+
+    if (isLockedOut) {
+      setLoginError(`Too many failed attempts. Please wait ${lockoutSeconds}s before trying again.`);
       return;
     }
+
     setIsLoading(true);
     try {
       setProgress(1);
@@ -72,6 +121,10 @@ export default function LoginScreen() {
 
       setProgress(4);
       setProgressLabel('Welcome back!');
+      await resetLoginSecurity();
+      setFailedAttempts(0);
+      setLockoutSeconds(0);
+      lockoutUntilRef.current = 0;
       setUser(result.user);
       await delay(500);
 
@@ -79,7 +132,17 @@ export default function LoginScreen() {
     } catch (err: any) {
       setProgress(0);
       setProgressLabel('');
-      Alert.alert('Login Failed', err.message || 'Invalid email or password.');
+      const waitSec = await recordFailedLogin();
+      const { failureCount, lockoutUntil } = await getLoginSecurityState();
+      lockoutUntilRef.current = lockoutUntil;
+      setFailedAttempts(failureCount);
+      setLockoutSeconds(waitSec);
+
+      const nextWait = getLockoutSeconds(failureCount + 1);
+
+      setLoginError(
+        `${err.message || 'Invalid email or password.'} Wait ${waitSec}s before trying again.`
+      );
     } finally {
       setIsLoading(false);
     }
@@ -124,7 +187,36 @@ export default function LoginScreen() {
             <View style={styles.sheetHandle} />
 
             <Text style={styles.sheetTitle}>Welcome Back</Text>
-            <Text style={styles.sheetSub}>Sign in to your account</Text>
+            <Text style={styles.sheetSub}>Log in to your account</Text>
+
+            {isLockedOut && (
+              <View style={styles.lockoutBox}>
+                <Text style={styles.lockoutTitle}>🔒 Security Lockout</Text>
+                <Text style={styles.lockoutText}>
+                  Too many failed attempts. Try again in{' '}
+                  <Text style={styles.lockoutTimer}>{lockoutSeconds}s</Text>
+                </Text>
+                {failedAttempts >= 3 && (
+                  <Text style={styles.lockoutHint}>Lockout resets to 15s after successful login.</Text>
+                )}
+              </View>
+            )}
+
+            {failedAttempts > 0 && !isLockedOut && (
+              <View style={styles.attemptsBox}>
+                <Text style={styles.attemptsText}>
+                  ⚠️ Failed attempts: {failedAttempts}
+                  {failedAttempts >= 3 ? ' (60s lockout active)' : ''}
+                </Text>
+              </View>
+            )}
+
+            {/* Login error */}
+            {loginError !== '' && (
+              <View style={styles.loginErrorBox}>
+                <Text style={styles.loginErrorText}>❌ {loginError}</Text>
+              </View>
+            )}
 
             {/* Progress bar */}
             <LoginProgressBar
@@ -134,7 +226,8 @@ export default function LoginScreen() {
             />
 
             {/* Email field */}
-            <View style={styles.fieldWrap}>
+            <View>
+              <View style={[styles.fieldWrap, emailError ? styles.fieldWrapError : null]}>
               <View style={[styles.iconBox, focusedField === 'email' && styles.iconBoxActive]}>
                 <Text style={styles.fieldIcon}>✉</Text>
               </View>
@@ -146,15 +239,18 @@ export default function LoginScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 value={email}
-                onChangeText={setEmail}
+                onChangeText={(v) => { setEmail(v); setEmailError(''); setLoginError(''); }}
                 onFocus={() => setFocusedField('email')}
                 onBlur={() => setFocusedField(null)}
                 editable={!isLoading}
-              />
+                />
+              </View>
+              {emailError ? <Text style={styles.fieldError}>⚠ {emailError}</Text> : null}
             </View>
 
             {/* Password field */}
-            <View style={styles.fieldWrap}>
+            <View>
+              <View style={[styles.fieldWrap, passwordError ? styles.fieldWrapError : null]}>
               <View style={[styles.iconBox, focusedField === 'password' && styles.iconBoxActive]}>
                 <Text style={styles.fieldIcon}>🔒</Text>
               </View>
@@ -164,7 +260,7 @@ export default function LoginScreen() {
                 placeholderTextColor="#bbb"
                 secureTextEntry={!showPassword}
                 value={password}
-                onChangeText={setPassword}
+                onChangeText={(v) => { setPassword(v); setPasswordError(''); setLoginError(''); }}
                 onFocus={() => setFocusedField('password')}
                 onBlur={() => setFocusedField(null)}
                 editable={!isLoading}
@@ -176,19 +272,29 @@ export default function LoginScreen() {
               >
                 <Text style={styles.eyeIcon}>{showPassword ? '🙈' : '👁️'}</Text>
               </TouchableOpacity>
+              </View>
+              {passwordError ? <Text style={styles.fieldError}>⚠ {passwordError}</Text> : null}
             </View>
 
             {/* Sign in button */}
             <TouchableOpacity
-              style={[styles.signinBtn, isLoading && styles.signinBtnLoading]}
+              style={[
+                styles.signinBtn,
+                (isLoading || isLockedOut) && styles.signinBtnLoading,
+                isLockedOut && styles.signinBtnLocked,
+              ]}
               onPress={handleLogin}
-              disabled={isLoading}
+              disabled={isLoading || isLockedOut}
               activeOpacity={0.88}
             >
               <View style={styles.signinBtnInner}>
-                {!isLoading && <Text style={styles.signinIcon}>🚑</Text>}
+                {!isLoading && !isLockedOut && <Text style={styles.signinIcon}>🚑</Text>}
                 <Text style={styles.signinBtnText}>
-                  {isLoading ? 'Signing In...' : 'Sign In'}
+                  {isLoading
+                    ? 'Logging In...'
+                    : isLockedOut
+                      ? `Wait ${lockoutSeconds}s`
+                      : 'Log In'}
                 </Text>
               </View>
             </TouchableOpacity>
@@ -330,6 +436,52 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
 
+  lockoutBox: {
+    backgroundColor: '#fff3e0',
+    borderWidth: 1.5,
+    borderColor: '#ffcc80',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 14,
+    borderLeftWidth: 4,
+    borderLeftColor: '#ff9800',
+  },
+  lockoutTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#e65100',
+    marginBottom: 6,
+  },
+  lockoutText: {
+    fontSize: 13,
+    color: '#795548',
+    lineHeight: 18,
+  },
+  lockoutTimer: {
+    fontWeight: '900',
+    color: '#e65100',
+    fontSize: 15,
+  },
+  lockoutHint: {
+    fontSize: 11,
+    color: '#a1887f',
+    marginTop: 6,
+    fontStyle: 'italic',
+  },
+  attemptsBox: {
+    backgroundColor: '#ffebee',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+    borderLeftWidth: 3,
+    borderLeftColor: '#e53935',
+  },
+  attemptsText: {
+    fontSize: 12,
+    color: '#c62828',
+    fontWeight: '600',
+  },
+
   /* Fields */
   fieldWrap: {
     flexDirection: 'row',
@@ -388,6 +540,38 @@ const styles = StyleSheet.create({
   },
   signinBtnLoading: {
     opacity: 0.75,
+  },
+  signinBtnLocked: {
+    backgroundColor: '#9e9e9e',
+    shadowColor: '#9e9e9e',
+  },
+  loginErrorBox: {
+    backgroundColor: '#fff5f5',
+    borderWidth: 1.5,
+    borderColor: '#ffd6d6',
+    borderLeftWidth: 4,
+    borderLeftColor: '#e53935',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+  loginErrorText: {
+    fontSize: 13,
+    color: '#c62828',
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  fieldWrapError: {
+    borderColor: '#e53935',
+    backgroundColor: '#fff5f5',
+  },
+  fieldError: {
+    fontSize: 11.5,
+    color: '#e53935',
+    fontWeight: '600',
+    marginTop: -10,
+    marginBottom: 8,
+    marginLeft: 4,
   },
   signinBtnInner: {
     flexDirection: 'row',
